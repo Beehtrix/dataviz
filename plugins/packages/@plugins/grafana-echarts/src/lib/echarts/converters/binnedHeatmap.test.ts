@@ -506,6 +506,50 @@ describe('frameToBinnedHeatmap - one number field per frame', () => {
     expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1]);
     expect(findCell(result!.cells, 1, 0)).toMatchObject({ yStart: 0, yEnd: 1, value: 1 });
   });
+
+  it('joins one-field frames on a numeric X field when there is no time field', () => {
+    const numericFrame = (name: string, values: number[]): DataFrame =>
+      toDataFrame({
+        meta: { type: DataFrameType.HeatmapRows },
+        fields: [
+          { name: 'x', type: FieldType.number, values: [1, 2] },
+          { name, type: FieldType.number, values },
+        ],
+      });
+    const result = frameToBinnedHeatmap([numericFrame('first', [1, 2]), numericFrame('second', [3, 4])]);
+
+    expect(result).not.toBeNull();
+    expect(result!.xIsTime).toBe(false);
+    expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['first', 'second']);
+    expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0, 1]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1, 2]);
+    expect(findCell(result!.cells, 1, 0)).toMatchObject({ value: 1 });
+    expect(findCell(result!.cells, 1, 1)).toMatchObject({ value: 3 });
+  });
+
+  it('keeps a field display name when joining one-field frames', () => {
+    const named = oneFieldFrame('a', [1, 2]);
+    named.fields[1].state = { ...named.fields[1].state, displayName: 'Requests', multipleFrames: true };
+    const result = frameToBinnedHeatmap([named, oneFieldFrame('b', [3, 4])]);
+
+    expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['Requests', 'b']);
+  });
+
+  it('keeps the value field of the first frame when a cells frame sits between series frames', () => {
+    const cells = toDataFrame({
+      meta: { type: DataFrameType.HeatmapCells },
+      fields: [
+        { name: 'xMin', type: FieldType.time, values: [1000] },
+        { name: 'xMax', type: FieldType.time, values: [2000] },
+        { name: 'yMin', type: FieldType.number, values: [0] },
+        { name: 'yMax', type: FieldType.number, values: [1] },
+        { name: 'Count', type: FieldType.number, values: [4] },
+      ],
+    });
+    const result = frameToBinnedHeatmap([oneFieldFrame('A-series', [1, 2]), cells, oneFieldFrame('B-series', [3, 4])]);
+
+    expect(result!.valueField.name).toBe('A-series');
+  });
 });
 
 describe('frameToBinnedHeatmap - one number field per frame with le labels', () => {
@@ -686,6 +730,27 @@ describe('frameToBinnedHeatmap - one number field per frame with le labels', () 
     expect(result!.yBuckets.find((bucket) => bucket.label === 'value')).toMatchObject({ start: 0, end: 1 });
     expect(result!.yBuckets.find((bucket) => bucket.label === '10')).toMatchObject({ start: 0, end: 10 });
     expect(result!.yBuckets.find((bucket) => bucket.label === '20')).toMatchObject({ start: 10, end: 20 });
+  });
+
+  it('drops the log scale when a named row shares the axis with a log histogram', () => {
+    const histogram = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'b0', type: FieldType.number, values: [1], labels: { le: '1' } },
+        { name: 'b1', type: FieldType.number, values: [2], labels: { le: '4' } },
+      ],
+    });
+    const named = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'named', type: FieldType.number, values: [1] },
+      ],
+    });
+    const result = frameToBinnedHeatmap([named, histogram], undefined, { rowsScale: { type: 'log', log: 2 } });
+
+    expect(result!.yScale).toBeUndefined();
   });
 
   it('applies the log scale to an one-field le frame next to a histogram', () => {

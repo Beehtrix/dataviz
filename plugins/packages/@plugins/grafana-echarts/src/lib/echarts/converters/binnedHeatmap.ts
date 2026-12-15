@@ -653,7 +653,13 @@ export function frameToBinnedHeatmap(
   });
   if (joinable.length > 0) {
     const joined =
-      joinable.length === 1 ? joinable[0] : outerJoinDataFrames({ frames: joinable, keepDisplayNames: true });
+      joinable.length === 1
+        ? joinable[0]
+        : outerJoinDataFrames({
+            frames: joinable,
+            keepDisplayNames: true,
+            joinBy: (field, frame) => field === frame.fields[0],
+          });
     rowUnits.push({ frame: joined ?? joinable[0], index: firstJoinable });
     rowUnits.sort((a, b) => a.index - b.index);
   }
