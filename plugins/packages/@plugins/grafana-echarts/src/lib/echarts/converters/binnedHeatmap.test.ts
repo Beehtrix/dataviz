@@ -586,6 +586,24 @@ describe('frameToBinnedHeatmap - one number field per frame with le labels', () 
     expect(result!.cells.map((cell) => cell.value)).toEqual([1, 1, 2, 2]);
   });
 
+  it('keeps the rows when the default filter hides every cell', () => {
+    const oneFieldFrame = (name: string, values: number[]): DataFrame =>
+      toDataFrame({
+        meta: { type: DataFrameType.HeatmapRows },
+        fields: [
+          { name: 'time', type: FieldType.time, values: values.map((_, index) => index + 1) },
+          { name, type: FieldType.number, values },
+        ],
+      });
+    const result = frameToBinnedHeatmap([oneFieldFrame('zero', [0]), oneFieldFrame('also zero', [0])], undefined, {
+      filter: { le: 1e-9 },
+    });
+
+    expect(result).not.toBeNull();
+    expect(result!.cells).toEqual([]);
+    expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['zero', 'also zero']);
+  });
+
   it('still shares the bounds of one histogram frame with several le buckets', () => {
     const frame = toDataFrame({
       meta: { type: DataFrameType.HeatmapRows },
@@ -644,5 +662,36 @@ describe('frameToBinnedHeatmap - one number field per frame with le labels', () 
     expect(result!.yScale).toBeUndefined();
     expect(result!.yMin).toBe(0);
     expect(result!.yBuckets.find((bucket) => bucket.label === '2')).toMatchObject({ start: 0, end: 1 });
+  });
+
+  it('does not take the lower label from a cells frame that takes no row', () => {
+    const cells = toDataFrame({
+      meta: { type: DataFrameType.HeatmapCells },
+      fields: [
+        { name: 'xMin', type: FieldType.time, values: [1000] },
+        { name: 'xMax', type: FieldType.time, values: [2000] },
+        { name: 'yMin', type: FieldType.number, values: [10] },
+        { name: 'yMax', type: FieldType.number, values: [11] },
+        { name: 'Count', type: FieldType.number, values: [1] },
+      ],
+    });
+    const result = frameToBinnedHeatmap([leFrame('1', 1), cells, leFrame('3', 3)], undefined, {
+      rowsScale: { type: 'linear' },
+    });
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === '3')).toMatchObject({ lowerLabel: '1' });
+  });
+
+  it('clears the lower label after a named row', () => {
+    const named = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'value', type: FieldType.number, values: [1] },
+      ],
+    });
+    const result = frameToBinnedHeatmap([leFrame('1', 1), named, leFrame('3', 3)]);
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === '3')).toMatchObject({ lowerLabel: '0.0' });
   });
 });

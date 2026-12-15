@@ -688,12 +688,16 @@ export function frameToBinnedHeatmap(
         bucketByKey.set(key, bucket);
       }
     }
-    if (frameHeatmap.labelsAtBounds) {
-      lastLeLabel = frameHeatmap.buckets[frameHeatmap.buckets.length - 1]?.label ?? lastLeLabel;
+    if (frameHeatmap.ownsRows) {
+      // Only stacked rows contribute a lower label. Histograms and cells share
+      // bounds without taking a row, and a named row clears the previous label.
+      lastLeLabel = frameHeatmap.labelsAtBounds
+        ? (frameHeatmap.buckets[frameHeatmap.buckets.length - 1]?.label ?? lastLeLabel)
+        : undefined;
     }
   }
 
-  if (cells.length === 0 || !valueField) {
+  if ((cells.length === 0 && bucketByKey.size === 0) || !valueField) {
     return null;
   }
 
