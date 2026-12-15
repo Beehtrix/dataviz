@@ -1,4 +1,4 @@
-import { type DataFrame, type Field, FieldType, getFieldDisplayName } from '@grafana/data';
+import { type DataFrame, type Field, FieldType, getFieldDisplayName, outerJoinDataFrames } from '@grafana/data';
 import { heatmapFrameTypes } from 'editor/constants';
 import { type EChartsFieldConfig } from 'editor/types';
 import { formatBucketBound } from 'lib/echarts/format';
@@ -145,15 +145,9 @@ interface FrameHeatmap {
   labelsAtBounds: boolean;
   /** The frame's value field, used to derive the cell value display (unit, decimals). */
   valueField?: Field<number>;
-  /**
-   * True when the frame's rows are placed after the rows of the earlier frames. A frame with one number field
-   * is one series, and a frame without `le` labels has named rows; both own their rows. A multi-bucket `le`
-   * histogram frame shares its numeric bounds with the other histogram frames and owns none.
-   */
-  ownsRows: boolean;
 }
 
-const EMPTY_FRAME_HEATMAP: FrameHeatmap = { cells: [], buckets: [], labelsAtBounds: true, ownsRows: false };
+const EMPTY_FRAME_HEATMAP: FrameHeatmap = { cells: [], buckets: [], labelsAtBounds: true };
 
 export { formatBucketBound } from 'lib/echarts/format';
 
@@ -204,12 +198,7 @@ function rowsToCells(
   series: DataFrame[],
   keep: (value: number | null) => boolean,
   rowsScale: BinnedHeatmapRowsScale = { type: 'auto' },
-  valueName?: string,
-  // Rows already used by earlier frames: a series per frame must not overlap
-  // the rows of the frame before it (grafana/dataviz#798).
-  rowOffset = 0,
-  // The last `le` label of the rows before this frame, for the tooltip lower bound of a series row.
-  previousLeLabel?: string
+  valueName?: string
 ): FrameHeatmap {
   const xField = frame.fields[0];
   if (!xField || (xField.type !== FieldType.time && xField.type !== FieldType.number)) {
@@ -244,34 +233,31 @@ function rowsToCells(
     le: field.labels?.le,
     upper: hasLe ? parseLe(field, index + 1) : index + 1,
   }));
-  rows.sort((a, b) => a.upper - b.upper);
-
-  // A frame with one number field is one series: it owns a row of its own, even
-  // when that row carries an `le` label. Real histograms (several numeric
-  // fields) still share their bounds (grafana/dataviz#798).
-  const singleRow = numericFields.length === 1;
-  const ownsRows = singleRow || !hasLe;
-  const offset = ownsRows ? rowOffset : 0;
+  const allLe = rows.every((row) => row.le != null);
+  if (allLe) {
+    rows.sort((a, b) => a.upper - b.upper);
+  }
 
   // `le` buckets on the `auto` scale are ordinal: bucket r spans [r, r + 1),
   // labelled with its `le` bound. See `BinnedHeatmapRowsScale`.
-  // A one-field frame owns one row on every scale: its `le` label names the
-  // series row rather than a numeric bucket bound (#798 review).
   // A log scale cannot show a `le="0"` (or negative) bound, so such a frame
-  // falls back to ordinal rows.
+  // falls back to ordinal rows. A frame that mixes `le` rows with named rows
+  // keeps field order and the named rows clear the lower `le` label.
   const logFits = rows.every((row) => !Number.isFinite(row.upper) || row.upper > 0);
-  const logBase = hasLe && rowsScale.type === 'log' && logFits && !singleRow ? rowsScale.log : undefined;
-  const ordinal = hasLe && (rowsScale.type === 'auto' || (rowsScale.type === 'log' && !logBase) || singleRow);
+  const logBase = allLe && rowsScale.type === 'log' && logFits ? rowsScale.log : undefined;
+  const ordinal = !allLe || rowsScale.type === 'auto' || (rowsScale.type === 'log' && !logBase);
 
   const cells: BinnedHeatmapCell[] = [];
   const buckets: BinnedHeatmapBucket[] = [];
+  let previousLeLabel: string | undefined;
   for (let r = 0; r < rows.length; r++) {
     const { field, upper } = rows[r];
+    const isNamedRow = rows[r].le == null;
     let yStart: number;
     let yEnd: number;
     if (ordinal) {
-      yStart = offset + r;
-      yEnd = offset + r + 1;
+      yStart = r;
+      yEnd = r + 1;
     } else if (logBase) {
       // A log scale has no 0: the first bucket starts one ratio below its
       // bound, and an open (+Inf) top bucket ends one ratio above its start.
@@ -281,35 +267,34 @@ function rowsToCells(
       const prevRatio = r > 1 ? rows[r - 1].upper / rows[r - 2].upper : logBase;
       yEnd = Number.isFinite(upper) ? upper : yStart * prevRatio;
     } else {
-      yStart = offset + (r === 0 ? 0 : rows[r - 1].upper);
+      yStart = r === 0 ? 0 : rows[r - 1].upper;
       // An open-ended (+Inf) top bucket reuses the previous bucket's height so it
       // stays visible rather than spanning to infinity.
       const prevHeight = r === 0 ? 1 : rows[r - 1].upper - (r === 1 ? 0 : rows[r - 2].upper);
-      yEnd = Number.isFinite(upper) ? upper : yStart - offset + prevHeight;
-      yEnd += offset;
+      yEnd = Number.isFinite(upper) ? upper : yStart + prevHeight;
     }
 
     // With `le` labels the bucket label is the upper bound (the original `le`
     // string preserves "+Inf"); otherwise it is the field display name.
     const leLabel = (row: (typeof rows)[number]) => row.le ?? formatBucketBound(row.upper);
-    // As in core, the first `le` bucket starts at "0.0". A one-field frame is
-    // one row in a merged frame, so its lower bound is the previous row's
-    // label, not a new "0.0" for every series.
+    // As in core, the first `le` bucket starts at "0.0". A named row clears the
+    // previous label, so the next `le` row starts at "0.0" again.
     let lowerLabel: string | undefined;
     if (ordinal) {
-      if (singleRow) {
-        lowerLabel = rowOffset === 0 ? '0.0' : (previousLeLabel ?? '0.0');
+      if (isNamedRow) {
+        previousLeLabel = undefined;
       } else {
-        lowerLabel = r === 0 ? '0.0' : leLabel(rows[r - 1]);
+        lowerLabel = previousLeLabel ?? '0.0';
+        previousLeLabel = leLabel(rows[r]);
       }
     }
     buckets.push({
       start: yStart,
       end: yEnd,
-      label: hasLe ? leLabel(rows[r]) : rows[r].name,
+      label: isNamedRow ? rows[r].name : leLabel(rows[r]),
       ...(lowerLabel != null && { lowerLabel }),
-      ...(!hasLe && { isName: true }),
-      ...(hasLe && !ordinal && !Number.isFinite(upper) && { openEnded: true }),
+      ...(isNamedRow && { isName: true }),
+      ...(allLe && !ordinal && !Number.isFinite(upper) && { openEnded: true }),
     });
 
     for (let i = 0; i < xs.length; i++) {
@@ -327,10 +312,9 @@ function rowsToCells(
   return {
     cells,
     buckets,
-    labelsAtBounds: hasLe,
+    labelsAtBounds: allLe,
     valueField: rows[0]?.field,
     yScale,
-    ownsRows,
     // The default names are the names of core (`rowsToCellsHeatmap`).
     valueName: valueName || (rowsScale.type === 'auto' ? 'Value' : 'count'),
     xInterval: xField.config.interval,
@@ -532,7 +516,6 @@ function cellsToCells(
     cells,
     buckets,
     labelsAtBounds: true,
-    ownsRows: false,
     valueField,
     yScale,
     valueName: getFieldDisplayName(valueField, frame),
@@ -644,20 +627,43 @@ export function frameToBinnedHeatmap(
   let valueField: Field<number> | undefined;
   // Numeric Y scale of the first frame that has one; source buckets otherwise.
   let yScale: BinnedHeatmapYScale | undefined;
-  // Rows used so far by the frames that own their rows: one-field series and
-  // named rows. Each frame gets its own block, so 64 one-field frames show 64
-  // rows (grafana/dataviz#798); multi-bucket `le` histograms keep their shared
-  // numeric bounds and add nothing here.
-  let rowOffset = 0;
-  // The last `le` label in the merged rows, for the tooltip lower bound of the next series row.
-  let lastLeLabel: string | undefined;
 
-  for (const frame of frames) {
+  // Series frames and named wide frames join into one rows frame before
+  // `rowsToCells`, as core does, so one-field `le` frames sort and follow the
+  // scale like one wide frame (grafana/dataviz#799 review). Multi-bucket `le`
+  // histograms keep their own shared numeric bounds and do not join.
+  const rowUnits: Array<{ frame: DataFrame; index: number }> = [];
+  const joinable: DataFrame[] = [];
+  let firstJoinable = -1;
+  frames.forEach((frame, index) => {
+    if (frame.meta?.type === 'heatmap-cells') {
+      rowUnits.push({ frame, index });
+      return;
+    }
+    const numericFields = frame.fields.filter((field, fieldIndex) => fieldIndex > 0 && field.type === FieldType.number);
+    const hasLe = numericFields.some((field) => field.labels?.le != null);
+    if (numericFields.length === 0 || (numericFields.length > 1 && hasLe)) {
+      rowUnits.push({ frame, index });
+      return;
+    }
+    if (firstJoinable === -1) {
+      firstJoinable = index;
+    }
+    joinable.push(frame);
+  });
+  if (joinable.length > 0) {
+    const joined =
+      joinable.length === 1 ? joinable[0] : outerJoinDataFrames({ frames: joinable, keepDisplayNames: true });
+    rowUnits.push({ frame: joined ?? joinable[0], index: firstJoinable });
+    rowUnits.sort((a, b) => a.index - b.index);
+  }
+
+  for (const { frame } of rowUnits) {
     const frameHeatmap =
       frame.meta?.type === 'heatmap-cells'
         ? cellsToCells(frame, keep, rowsScale, sparseLog, denseFits)
         : // heatmap-rows (and timeseries-wide reused as rows).
-          rowsToCells(frame, series, keep, rowsScale, rowsValueName, rowOffset, lastLeLabel);
+          rowsToCells(frame, series, keep, rowsScale, rowsValueName);
 
     // A frame whose cells the filter removed still owns its rows: core keeps an
     // empty row for a series that is all 0, so skipping the frame would drop that
@@ -679,21 +685,11 @@ export function frameToBinnedHeatmap(
     valueField ??= frameHeatmap.valueField;
     xIsTime = xIsTime && frameXIsTime(frame);
     labelsAtBounds = labelsAtBounds && frameHeatmap.labelsAtBounds;
-    if (frameHeatmap.ownsRows) {
-      rowOffset += frameHeatmap.buckets.length;
-    }
     for (const bucket of frameHeatmap.buckets) {
       const key = `${bucket.start}:${bucket.end}`;
       if (!bucketByKey.has(key)) {
         bucketByKey.set(key, bucket);
       }
-    }
-    if (frameHeatmap.ownsRows) {
-      // Only stacked rows contribute a lower label. Histograms and cells share
-      // bounds without taking a row, and a named row clears the previous label.
-      lastLeLabel = frameHeatmap.labelsAtBounds
-        ? (frameHeatmap.buckets[frameHeatmap.buckets.length - 1]?.label ?? lastLeLabel)
-        : undefined;
     }
   }
 

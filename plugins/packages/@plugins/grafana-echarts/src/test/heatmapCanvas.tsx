@@ -72,6 +72,22 @@ export const oneFieldFrames = ['A-series', 'B-series', 'C-series'].map((name, ro
   })
 );
 
+/** Three frames with one number field each and an `le` label, in the order 10, 5, 1. */
+export const oneFieldLeFrames = ['10', '5', '1'].map((le, row) =>
+  toDataFrame({
+    meta: { type: DataFrameType.HeatmapRows },
+    fields: [
+      { name: 'time', type: FieldType.time, values: times },
+      {
+        name: `b${le}`,
+        type: FieldType.number,
+        values: times.map((_, column) => row * 3 + column + 1),
+        labels: { le },
+      },
+    ],
+  })
+);
+
 /**
  * `le` rows with more buckets than the labels that fit on the Y axis: bounds
  * that grow by 1.3 from 0.001, and a `+Inf` top bucket.

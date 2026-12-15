@@ -67,11 +67,13 @@ single numeric-X frame drops the whole layer to a value axis. Bucket labels sit
 at their bounds unless every frame is ordinal (field-name rows), in which case
 they are centered (`yLabelPlacement`).
 
-Frames that own their rows are stacked in frame order: a frame with one number
-field is one series and gets one row, even when that row carries an `le` label,
-and a frame without `le` labels gets one row for each number field. A
-multi-bucket `le` histogram frame keeps its numeric bucket bounds and shares
-them with the other histogram frames instead of being offset.
+One-field frames and named frames join into one rows frame before `rowsToCells`,
+as core joins frames. A frame with one number field is one series and gets one
+row; when every joined row carries an `le` label, the rows sort by numeric `le`
+and follow the Y bucket scale (Auto, Linear, Log), as one wide frame does.
+Frames without `le` labels keep the frame order and one row for each number
+field. A multi-bucket `le` histogram frame keeps its numeric bucket bounds and
+shares them with the other histogram frames.
 
 ## Suggestions
 
