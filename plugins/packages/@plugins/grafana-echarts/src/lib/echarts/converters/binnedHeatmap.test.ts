@@ -664,6 +664,20 @@ describe('frameToBinnedHeatmap - one number field per frame with le labels', () 
     expect(result!.yBuckets.find((bucket) => bucket.label === '2')).toMatchObject({ start: 0, end: 1 });
   });
 
+  it('does not take the lower label from a histogram that takes no row', () => {
+    const histogram = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'b0', type: FieldType.number, values: [1], labels: { le: '1' } },
+        { name: 'b1', type: FieldType.number, values: [2], labels: { le: '4' } },
+      ],
+    });
+    const result = frameToBinnedHeatmap([leFrame('1', 1), leFrame('2', 2), histogram, leFrame('5', 5)]);
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === '5')).toMatchObject({ lowerLabel: '2' });
+  });
+
   it('does not take the lower label from a cells frame that takes no row', () => {
     const cells = toDataFrame({
       meta: { type: DataFrameType.HeatmapCells },
