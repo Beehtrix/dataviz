@@ -207,7 +207,9 @@ function rowsToCells(
   valueName?: string,
   // Rows already used by earlier frames: a series per frame must not overlap
   // the rows of the frame before it (grafana/dataviz#798).
-  rowOffset = 0
+  rowOffset = 0,
+  // The last `le` label of the rows before this frame, for the tooltip lower bound of a series row.
+  previousLeLabel?: string
 ): FrameHeatmap {
   const xField = frame.fields[0];
   if (!xField || (xField.type !== FieldType.time && xField.type !== FieldType.number)) {
@@ -290,12 +292,22 @@ function rowsToCells(
     // With `le` labels the bucket label is the upper bound (the original `le`
     // string preserves "+Inf"); otherwise it is the field display name.
     const leLabel = (row: (typeof rows)[number]) => row.le ?? formatBucketBound(row.upper);
+    // As in core, the first `le` bucket starts at "0.0". A one-field frame is
+    // one row in a merged frame, so its lower bound is the previous row's
+    // label, not a new "0.0" for every series.
+    let lowerLabel: string | undefined;
+    if (ordinal) {
+      if (singleRow) {
+        lowerLabel = rowOffset === 0 ? '0.0' : (previousLeLabel ?? '0.0');
+      } else {
+        lowerLabel = r === 0 ? '0.0' : leLabel(rows[r - 1]);
+      }
+    }
     buckets.push({
       start: yStart,
       end: yEnd,
       label: hasLe ? leLabel(rows[r]) : rows[r].name,
-      // As in core, the first `le` bucket starts at "0.0".
-      ...(ordinal && { lowerLabel: r === 0 ? '0.0' : leLabel(rows[r - 1]) }),
+      ...(lowerLabel != null && { lowerLabel }),
       ...(!hasLe && { isName: true }),
       ...(hasLe && !ordinal && !Number.isFinite(upper) && { openEnded: true }),
     });
@@ -637,13 +649,15 @@ export function frameToBinnedHeatmap(
   // rows (grafana/dataviz#798); multi-bucket `le` histograms keep their shared
   // numeric bounds and add nothing here.
   let rowOffset = 0;
+  // The last `le` label in the merged rows, for the tooltip lower bound of the next series row.
+  let lastLeLabel: string | undefined;
 
   for (const frame of frames) {
     const frameHeatmap =
       frame.meta?.type === 'heatmap-cells'
         ? cellsToCells(frame, keep, rowsScale, sparseLog, denseFits)
         : // heatmap-rows (and timeseries-wide reused as rows).
-          rowsToCells(frame, series, keep, rowsScale, rowsValueName, rowOffset);
+          rowsToCells(frame, series, keep, rowsScale, rowsValueName, rowOffset, lastLeLabel);
 
     // A frame whose cells the filter removed still owns its rows: core keeps an
     // empty row for a series that is all 0, so skipping the frame would drop that
@@ -673,6 +687,9 @@ export function frameToBinnedHeatmap(
       if (!bucketByKey.has(key)) {
         bucketByKey.set(key, bucket);
       }
+    }
+    if (frameHeatmap.labelsAtBounds) {
+      lastLeLabel = frameHeatmap.buckets[frameHeatmap.buckets.length - 1]?.label ?? lastLeLabel;
     }
   }
 
@@ -711,6 +728,11 @@ export function frameToBinnedHeatmap(
   if (!Number.isFinite(yMin)) {
     yMin = 0;
     yMax = 1;
+  }
+  // A log axis cannot show 0. When a log histogram is mixed with ordinal series
+  // rows, keep every row visible on the bucket axis instead of clipping them.
+  if (yScale?.type === 'log' && yMin <= 0) {
+    yScale = undefined;
   }
 
   return {
