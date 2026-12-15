@@ -4,6 +4,7 @@ import {
   denseCellsFrame,
   leRowsFrame,
   namedRowsFrame,
+  oneFieldFrames,
   renderHeatmap,
   sparseCellsFrame,
   wideSparseCellsFrame,
@@ -39,6 +40,11 @@ describe('heatmap core parity canvas', () => {
       });
       expect(cells).toMatchCanvasSnapshot(context, { width, height });
     });
+  });
+
+  it('one row for each one-field frame', async () => {
+    const { cells, context } = await renderCells(oneFieldFrames, {});
+    expect(cells).toMatchCanvasSnapshot(context, { width, height });
   });
 
   describe('dense cells (calculate from data output)', () => {

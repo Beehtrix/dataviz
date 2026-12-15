@@ -145,9 +145,15 @@ interface FrameHeatmap {
   labelsAtBounds: boolean;
   /** The frame's value field, used to derive the cell value display (unit, decimals). */
   valueField?: Field<number>;
+  /**
+   * True when the frame's rows are placed after the rows of the earlier frames. A frame with one number field
+   * is one series, and a frame without `le` labels has named rows; both own their rows. A multi-bucket `le`
+   * histogram frame shares its numeric bounds with the other histogram frames and owns none.
+   */
+  ownsRows: boolean;
 }
 
-const EMPTY_FRAME_HEATMAP: FrameHeatmap = { cells: [], buckets: [], labelsAtBounds: true };
+const EMPTY_FRAME_HEATMAP: FrameHeatmap = { cells: [], buckets: [], labelsAtBounds: true, ownsRows: false };
 
 export { formatBucketBound } from 'lib/echarts/format';
 
@@ -238,18 +244,22 @@ function rowsToCells(
   }));
   rows.sort((a, b) => a.upper - b.upper);
 
-  // `le` buckets on the `auto` scale are ordinal: bucket r spans [r, r + 1),
-  // labelled with its `le` bound. See `BinnedHeatmapRowsScale`.
-  // A log scale cannot show a `le="0"` (or negative) bound, so such a frame
-  // falls back to ordinal rows.
-  const logFits = rows.every((row) => !Number.isFinite(row.upper) || row.upper > 0);
-  const logBase = hasLe && rowsScale.type === 'log' && logFits ? rowsScale.log : undefined;
-  const ordinal = hasLe && (rowsScale.type === 'auto' || (rowsScale.type === 'log' && !logBase));
   // A frame with one number field is one series: it owns a row of its own, even
   // when that row carries an `le` label. Real histograms (several numeric
   // fields) still share their bounds (grafana/dataviz#798).
-  const ownsRows = numericFields.length === 1 || !hasLe;
+  const singleRow = numericFields.length === 1;
+  const ownsRows = singleRow || !hasLe;
   const offset = ownsRows ? rowOffset : 0;
+
+  // `le` buckets on the `auto` scale are ordinal: bucket r spans [r, r + 1),
+  // labelled with its `le` bound. See `BinnedHeatmapRowsScale`.
+  // A one-field frame owns one row on every scale: its `le` label names the
+  // series row rather than a numeric bucket bound (#798 review).
+  // A log scale cannot show a `le="0"` (or negative) bound, so such a frame
+  // falls back to ordinal rows.
+  const logFits = rows.every((row) => !Number.isFinite(row.upper) || row.upper > 0);
+  const logBase = hasLe && rowsScale.type === 'log' && logFits && !singleRow ? rowsScale.log : undefined;
+  const ordinal = hasLe && (rowsScale.type === 'auto' || (rowsScale.type === 'log' && !logBase) || singleRow);
 
   const cells: BinnedHeatmapCell[] = [];
   const buckets: BinnedHeatmapBucket[] = [];
@@ -308,6 +318,7 @@ function rowsToCells(
     labelsAtBounds: hasLe,
     valueField: rows[0]?.field,
     yScale,
+    ownsRows,
     // The default names are the names of core (`rowsToCellsHeatmap`).
     valueName: valueName || (rowsScale.type === 'auto' ? 'Value' : 'count'),
     xInterval: xField.config.interval,
@@ -509,6 +520,7 @@ function cellsToCells(
     cells,
     buckets,
     labelsAtBounds: true,
+    ownsRows: false,
     valueField,
     yScale,
     valueName: getFieldDisplayName(valueField, frame),
@@ -620,17 +632,18 @@ export function frameToBinnedHeatmap(
   let valueField: Field<number> | undefined;
   // Numeric Y scale of the first frame that has one; source buckets otherwise.
   let yScale: BinnedHeatmapYScale | undefined;
-  // Rows used so far by frames whose rows are labelled by field name. Each such
-  // frame gets its own block of rows, so 64 one-field frames show 64 rows
-  // (grafana/dataviz#798); `le` buckets keep their numeric bounds and overlap.
-  let namedRows = 0;
+  // Rows used so far by the frames that own their rows: one-field series and
+  // named rows. Each frame gets its own block, so 64 one-field frames show 64
+  // rows (grafana/dataviz#798); multi-bucket `le` histograms keep their shared
+  // numeric bounds and add nothing here.
+  let rowOffset = 0;
 
   for (const frame of frames) {
     const frameHeatmap =
       frame.meta?.type === 'heatmap-cells'
         ? cellsToCells(frame, keep, rowsScale, sparseLog, denseFits)
         : // heatmap-rows (and timeseries-wide reused as rows).
-          rowsToCells(frame, series, keep, rowsScale, rowsValueName, namedRows);
+          rowsToCells(frame, series, keep, rowsScale, rowsValueName, rowOffset);
 
     // A frame whose cells the filter removed still owns its rows: core keeps an
     // empty row for a series that is all 0, so skipping the frame would drop that
@@ -652,9 +665,8 @@ export function frameToBinnedHeatmap(
     valueField ??= frameHeatmap.valueField;
     xIsTime = xIsTime && frameXIsTime(frame);
     labelsAtBounds = labelsAtBounds && frameHeatmap.labelsAtBounds;
-    const numericFields = frame.fields.filter((field, index) => index > 0 && field.type === FieldType.number);
-    if (!frameHeatmap.labelsAtBounds || numericFields.length === 1) {
-      namedRows += frameHeatmap.buckets.length;
+    if (frameHeatmap.ownsRows) {
+      rowOffset += frameHeatmap.buckets.length;
     }
     for (const bucket of frameHeatmap.buckets) {
       const key = `${bucket.start}:${bucket.end}`;
