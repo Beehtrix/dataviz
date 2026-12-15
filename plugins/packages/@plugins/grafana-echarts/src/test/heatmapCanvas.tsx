@@ -61,6 +61,17 @@ export const namedRowsFrame = toDataFrame({
   ],
 });
 
+/** Three frames with one number field each: one series per frame, as TestData Random Walk returns them. */
+export const oneFieldFrames = ['A-series', 'B-series', 'C-series'].map((name, row) =>
+  toDataFrame({
+    meta: { type: DataFrameType.HeatmapRows },
+    fields: [
+      { name: 'time', type: FieldType.time, values: times },
+      { name, type: FieldType.number, values: times.map((_, column) => row * 3 + column + 1) },
+    ],
+  })
+);
+
 /**
  * `le` rows with more buckets than the labels that fit on the Y axis: bounds
  * that grow by 1.3 from 0.001, and a `+Inf` top bucket.

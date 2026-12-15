@@ -469,17 +469,41 @@ describe('frameToBinnedHeatmap - one number field per frame', () => {
     expect(result).not.toBeNull();
     expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['A-series', 'B-series']);
     expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0, 1]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1, 2]);
     // Two rows x two timestamps, no cell sharing a position with another frame.
     expect(result!.cells).toHaveLength(4);
-    expect(findCell(result!.cells, 1, 0)).toMatchObject({ value: 1 });
-    expect(findCell(result!.cells, 1, 1)).toMatchObject({ value: 3 });
+    expect(findCell(result!.cells, 1, 0)).toMatchObject({ value: 1, yEnd: 1 });
+    expect(findCell(result!.cells, 1, 1)).toMatchObject({ value: 3, yEnd: 2 });
     expect(new Set(result!.cells.map((cell) => `${cell.yStart}`)).size).toBe(2);
+  });
+
+  it('gives each frame with several fields its own block of rows', () => {
+    const twoFieldFrame = (prefix: string, valuesA: number[], valuesB: number[]): DataFrame =>
+      toDataFrame({
+        meta: { type: DataFrameType.HeatmapRows },
+        fields: [
+          { name: 'time', type: FieldType.time, values: [1, 2] },
+          { name: `${prefix}-A`, type: FieldType.number, values: valuesA },
+          { name: `${prefix}-B`, type: FieldType.number, values: valuesB },
+        ],
+      });
+    const result = frameToBinnedHeatmap([
+      twoFieldFrame('first', [1, 2], [3, 4]),
+      twoFieldFrame('second', [5, 6], [7, 8]),
+    ]);
+
+    expect(result).not.toBeNull();
+    expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['first-A', 'first-B', 'second-A', 'second-B']);
+    expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0, 1, 2, 3]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1, 2, 3, 4]);
+    expect(findCell(result!.cells, 1, 2)).toMatchObject({ value: 5, yEnd: 3 });
   });
 
   it('keeps the single frame layout', () => {
     const result = frameToBinnedHeatmap([oneFieldFrame('A-series', [1, 2])]);
 
     expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1]);
     expect(findCell(result!.cells, 1, 0)).toMatchObject({ yStart: 0, yEnd: 1, value: 1 });
   });
 });
@@ -504,8 +528,38 @@ describe('frameToBinnedHeatmap - one number field per frame with le labels', () 
     expect(result!.yBuckets).toHaveLength(6);
     expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['0', '1', '2', '3', '4', '5']);
     expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1, 2, 3, 4, 5, 6]);
+    // As in core, the merged rows use the previous series label as the lower bound.
+    expect(result!.yBuckets.map((bucket) => bucket.lowerLabel)).toEqual(['0.0', '0', '1', '2', '3', '4']);
     expect(new Set(result!.cells.map((cell) => cell.yStart)).size).toBe(6);
-    expect(findCell(result!.cells, 1, 2)).toMatchObject({ yStart: 2, value: 3 });
+    expect(findCell(result!.cells, 1, 2)).toMatchObject({ yStart: 2, yEnd: 3, value: 3 });
+  });
+
+  it.each<[string, BinnedHeatmapRowsScale]>([
+    ['linear', { type: 'linear' }],
+    ['log', { type: 'log', log: 2 }],
+  ])('gives each one-field le frame one row on the %s scale', (_name, rowsScale) => {
+    // A one-field frame is one series row on every scale. On linear and log,
+    // offsetting the `le` bounds made the first row zero-height and the later
+    // rows overlap (grafana/dataviz#799 review).
+    const frames = ['0', '1', '2', '3', '4', '5'].map((le, i) => leFrame(le, i + 1));
+    const result = frameToBinnedHeatmap(frames, undefined, { rowsScale });
+
+    expect(result!.yScale).toBeUndefined();
+    expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(findCell(result!.cells, 1, 2)).toMatchObject({ yStart: 2, yEnd: 3, value: 3 });
+  });
+
+  it('gives each one-field le frame one row on log with positive bounds', () => {
+    // Positive bounds exercise the log branch itself, not the le "0" fallback.
+    const frames = ['1', '2', '3', '4', '5', '6'].map((le, i) => leFrame(le, i + 1));
+    const result = frameToBinnedHeatmap(frames, undefined, { rowsScale: { type: 'log', log: 2 } });
+
+    expect(result!.yScale).toBeUndefined();
+    expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(result!.yBuckets.map((bucket) => bucket.lowerLabel)).toEqual(['0.0', '1', '2', '3', '4', '5']);
   });
 
   it('keeps the row of a frame whose every cell the default filter hides', () => {
@@ -527,7 +581,27 @@ describe('frameToBinnedHeatmap - one number field per frame with le labels', () 
 
     expect(result).not.toBeNull();
     expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['zero', 'middle', 'top']);
+    expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0, 1, 2]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1, 2, 3]);
     expect(result!.cells.map((cell) => cell.value)).toEqual([1, 1, 2, 2]);
+  });
+
+  it('keeps the rows when the default filter hides every cell', () => {
+    const oneFieldFrame = (name: string, values: number[]): DataFrame =>
+      toDataFrame({
+        meta: { type: DataFrameType.HeatmapRows },
+        fields: [
+          { name: 'time', type: FieldType.time, values: values.map((_, index) => index + 1) },
+          { name, type: FieldType.number, values },
+        ],
+      });
+    const result = frameToBinnedHeatmap([oneFieldFrame('zero', [0]), oneFieldFrame('also zero', [0])], undefined, {
+      filter: { le: 1e-9 },
+    });
+
+    expect(result).not.toBeNull();
+    expect(result!.cells).toEqual([]);
+    expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['zero', 'also zero']);
   });
 
   it('still shares the bounds of one histogram frame with several le buckets', () => {
@@ -542,6 +616,121 @@ describe('frameToBinnedHeatmap - one number field per frame with le labels', () 
     const result = frameToBinnedHeatmap([frame]);
 
     expect(result!.yBuckets.map((bucket) => bucket.start)).toEqual([0, 1]);
+    expect(result!.yBuckets.map((bucket) => bucket.end)).toEqual([1, 2]);
     expect(result!.yBuckets.map((bucket) => bucket.label)).toEqual(['0', '1']);
+  });
+
+  it('does not offset a histogram frame after a named frame', () => {
+    // A named frame owns row [0, 1), but the numeric `le` bounds of the
+    // histogram frame must not move with it (grafana/dataviz#799 review).
+    const named = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'value', type: FieldType.number, values: [1] },
+      ],
+    });
+    const histogram = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'b0', type: FieldType.number, values: [1], labels: { le: '10' } },
+        { name: 'b1', type: FieldType.number, values: [2], labels: { le: '20' } },
+      ],
+    });
+    const result = frameToBinnedHeatmap([named, histogram], undefined, { rowsScale: { type: 'linear' } });
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === 'value')).toMatchObject({ start: 0, end: 1 });
+    expect(result!.yBuckets.find((bucket) => bucket.label === '10')).toMatchObject({ start: 0, end: 10 });
+    expect(result!.yBuckets.find((bucket) => bucket.label === '20')).toMatchObject({ start: 10, end: 20 });
+  });
+
+  it('keeps the shared histogram bounds when the histogram comes first', () => {
+    // Named rows and histogram frames share coordinates by design; only an
+    // owning frame moves its row block.
+    const named = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'value', type: FieldType.number, values: [1] },
+      ],
+    });
+    const histogram = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'b0', type: FieldType.number, values: [1], labels: { le: '10' } },
+        { name: 'b1', type: FieldType.number, values: [2], labels: { le: '20' } },
+      ],
+    });
+    const result = frameToBinnedHeatmap([histogram, named], undefined, { rowsScale: { type: 'linear' } });
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === 'value')).toMatchObject({ start: 0, end: 1 });
+    expect(result!.yBuckets.find((bucket) => bucket.label === '10')).toMatchObject({ start: 0, end: 10 });
+    expect(result!.yBuckets.find((bucket) => bucket.label === '20')).toMatchObject({ start: 10, end: 20 });
+  });
+
+  it('keeps series rows visible when a histogram frame sets a log scale', () => {
+    // The series row is ordinal at 0, which a log axis cannot draw.
+    const series = leFrame('2', 1);
+    const histogram = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'b0', type: FieldType.number, values: [1], labels: { le: '1' } },
+        { name: 'b1', type: FieldType.number, values: [2], labels: { le: '4' } },
+        { name: 'b2', type: FieldType.number, values: [3], labels: { le: '+Inf' } },
+      ],
+    });
+    const result = frameToBinnedHeatmap([series, histogram], undefined, { rowsScale: { type: 'log', log: 2 } });
+
+    expect(result!.yScale).toBeUndefined();
+    expect(result!.yMin).toBe(0);
+    expect(result!.yBuckets.find((bucket) => bucket.label === '2')).toMatchObject({ start: 0, end: 1 });
+  });
+
+  it('does not take the lower label from a histogram that takes no row', () => {
+    const histogram = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'b0', type: FieldType.number, values: [1], labels: { le: '1' } },
+        { name: 'b1', type: FieldType.number, values: [2], labels: { le: '4' } },
+      ],
+    });
+    const result = frameToBinnedHeatmap([leFrame('1', 1), leFrame('2', 2), histogram, leFrame('5', 5)]);
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === '5')).toMatchObject({ lowerLabel: '2' });
+  });
+
+  it('does not take the lower label from a cells frame that takes no row', () => {
+    const cells = toDataFrame({
+      meta: { type: DataFrameType.HeatmapCells },
+      fields: [
+        { name: 'xMin', type: FieldType.time, values: [1000] },
+        { name: 'xMax', type: FieldType.time, values: [2000] },
+        { name: 'yMin', type: FieldType.number, values: [10] },
+        { name: 'yMax', type: FieldType.number, values: [11] },
+        { name: 'Count', type: FieldType.number, values: [1] },
+      ],
+    });
+    const result = frameToBinnedHeatmap([leFrame('1', 1), cells, leFrame('3', 3)], undefined, {
+      rowsScale: { type: 'linear' },
+    });
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === '3')).toMatchObject({ lowerLabel: '1' });
+  });
+
+  it('clears the lower label after a named row', () => {
+    const named = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'value', type: FieldType.number, values: [1] },
+      ],
+    });
+    const result = frameToBinnedHeatmap([leFrame('1', 1), named, leFrame('3', 3)]);
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === '3')).toMatchObject({ lowerLabel: '0.0' });
   });
 });
