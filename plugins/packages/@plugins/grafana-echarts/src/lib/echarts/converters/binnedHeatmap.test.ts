@@ -645,6 +645,31 @@ describe('frameToBinnedHeatmap - one number field per frame with le labels', () 
     expect(result!.yBuckets.find((bucket) => bucket.label === '20')).toMatchObject({ start: 10, end: 20 });
   });
 
+  it('keeps the shared histogram bounds when the histogram comes first', () => {
+    // Named rows and histogram frames share coordinates by design; only an
+    // owning frame moves its row block.
+    const named = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'value', type: FieldType.number, values: [1] },
+      ],
+    });
+    const histogram = toDataFrame({
+      meta: { type: DataFrameType.HeatmapRows },
+      fields: [
+        { name: 'time', type: FieldType.time, values: [1] },
+        { name: 'b0', type: FieldType.number, values: [1], labels: { le: '10' } },
+        { name: 'b1', type: FieldType.number, values: [2], labels: { le: '20' } },
+      ],
+    });
+    const result = frameToBinnedHeatmap([histogram, named], undefined, { rowsScale: { type: 'linear' } });
+
+    expect(result!.yBuckets.find((bucket) => bucket.label === 'value')).toMatchObject({ start: 0, end: 1 });
+    expect(result!.yBuckets.find((bucket) => bucket.label === '10')).toMatchObject({ start: 0, end: 10 });
+    expect(result!.yBuckets.find((bucket) => bucket.label === '20')).toMatchObject({ start: 10, end: 20 });
+  });
+
   it('keeps series rows visible when a histogram frame sets a log scale', () => {
     // The series row is ordinal at 0, which a log axis cannot draw.
     const series = leFrame('2', 1);
